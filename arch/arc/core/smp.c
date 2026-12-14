@@ -39,6 +39,52 @@ volatile char *arc_cpu_sp;
  */
 volatile _cpu_t *_curr_cpu[CONFIG_MP_MAX_NUM_CPUS];
 
+#ifdef CONFIG_SMP
+/*
+ * Lines below ARC_CONNECT_IDU_IRQ_START are core-private internal interrupts: each core has
+ * its own instance of the peripheral behind them (e.g. the cluster DMA client), wired to its
+ * own interrupt controller. Drivers configure them once, on the primary core, so each
+ * secondary core copies the primary core's configuration of these lines when it starts.
+ */
+#define ARC_PRIVATE_IRQ_END MIN(ARC_CONNECT_IDU_IRQ_START, CONFIG_NUM_IRQS)
+
+static volatile struct {
+	uint32_t priority;
+	uint32_t trigger;
+	uint32_t enable;
+} arc_private_irq_cfg[ARC_PRIVATE_IRQ_END - CONFIG_GEN_IRQ_START_VECTOR];
+
+/* On the primary core, before waking a secondary core */
+static void arc_private_irq_save(void)
+{
+	unsigned int key = arch_irq_lock();
+
+	for (uint32_t irq = CONFIG_GEN_IRQ_START_VECTOR; irq < ARC_PRIVATE_IRQ_END; irq++) {
+		uint32_t i = irq - CONFIG_GEN_IRQ_START_VECTOR;
+
+		z_arc_v2_aux_reg_write(_ARC_V2_IRQ_SELECT, irq);
+		arc_private_irq_cfg[i].priority = z_arc_v2_aux_reg_read(_ARC_V2_IRQ_PRIORITY);
+		arc_private_irq_cfg[i].trigger = z_arc_v2_aux_reg_read(_ARC_V2_IRQ_TRIGGER);
+		arc_private_irq_cfg[i].enable = z_arc_v2_aux_reg_read(_ARC_V2_IRQ_ENABLE);
+	}
+
+	arch_irq_unlock(key);
+}
+
+/* On a secondary core, with interrupts still disabled */
+static void arc_private_irq_restore(void)
+{
+	for (uint32_t irq = CONFIG_GEN_IRQ_START_VECTOR; irq < ARC_PRIVATE_IRQ_END; irq++) {
+		uint32_t i = irq - CONFIG_GEN_IRQ_START_VECTOR;
+
+		z_arc_v2_aux_reg_write(_ARC_V2_IRQ_SELECT, irq);
+		z_arc_v2_aux_reg_write(_ARC_V2_IRQ_PRIORITY, arc_private_irq_cfg[i].priority);
+		z_arc_v2_aux_reg_write(_ARC_V2_IRQ_TRIGGER, arc_private_irq_cfg[i].trigger);
+		z_arc_v2_aux_reg_write(_ARC_V2_IRQ_ENABLE, arc_private_irq_cfg[i].enable);
+	}
+}
+#endif /* CONFIG_SMP */
+
 /* Called from Zephyr initialization */
 void arch_cpu_start(int cpu_num, k_thread_stack_t *stack, int sz,
 		    arch_cpustart_t fn, void *arg)
@@ -52,6 +98,10 @@ void arch_cpu_start(int cpu_num, k_thread_stack_t *stack, int sz,
 	 * only one secondary cpu can read it per time
 	 */
 	arc_cpu_sp = K_KERNEL_STACK_BUFFER(stack) + sz;
+
+#ifdef CONFIG_SMP
+	arc_private_irq_save();
+#endif
 
 	arc_cpu_wake_flag = cpu_num;
 
@@ -107,6 +157,9 @@ void arch_secondary_cpu_init(int cpu_num)
 	z_irq_setup();
 
 	arc_core_private_intc_init();
+
+	/* Lines with a dedicated per-core setup below are configured again there */
+	arc_private_irq_restore();
 
 	arc_irq_offload_init_smp();
 

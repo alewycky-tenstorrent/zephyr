@@ -156,6 +156,11 @@ void z_arc_firq_stack_set(void)
  *  NOTE: in case of SMP system we support in Zephyr either private internal and common
  *  interrupts (CONFIG_ARC_CONNECT_IDU=y), or private internal and core-private external
  *  interrupts serviced by the primary core only (CONFIG_ARC_CONNECT_IDU=n).
+ *
+ *  In both cases, private internal interrupts configured on the primary core before the
+ *  secondary cores start are configured the same way on every secondary core, so a per-core
+ *  peripheral's interrupt is serviced by the core that owns it. Configuring one later only
+ *  affects the calling core.
  */
 
 /**
